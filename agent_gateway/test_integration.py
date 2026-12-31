@@ -180,3 +180,30 @@ class TestControl(unittest.IsolatedAsyncioTestCase):
                 for state in ['active_or_unknown','active_or_unknown','submitted','cooldown']:
                     self.assertEqual((await control.start(lambda:False))['state'],state)
                 self.assertEqual(cli.await_count,4)
+
+
+class NotebookTest(unittest.TestCase):
+    def test_private_copy_only(self):
+        from .prepare_notebook import prepare, REVISION
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d)
+            meta=dict(id=SLUG,code_file='voice.ipynb',is_private=True)
+            (folder/'kernel-metadata.json').write_text(json.dumps(meta))
+            cells=[dict(cell_type='code',outputs=[{'test':'discard'}],source=s) for s in [
+                'private', "VOICESTUDIO_COMMIT = '" + '1'*40 + "'\nPROFILE_ID='da278cfe'",
+                'https://github.com/debpalash/VoiceStudio.git','restore','OUTPUT_WAV_OK',
+                """VOICE_PANEL_SOURCE=''
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        value = reader.get_secret('test')
+        Path('/tmp/voice_panel.py')
+"""]]
+            file=folder/'voice.ipynb'
+            file.write_text(json.dumps(dict(cells=cells)))
+            prepare(folder,folder/'next')
+            result=json.loads((folder/'next'/file.name).read_text())['cells']
+            self.assertIn(REVISION,result[1]['source'])
+            self.assertNotIn(REVISION,file.read_text())
+            self.assertTrue(all(not c['outputs'] for c in result))
+            self.assertIn('agent_gateway.worker',result[-1]['source'])
+            with self.assertRaises(FileExistsError):
+                prepare(folder,folder/'next')
