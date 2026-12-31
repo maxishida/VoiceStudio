@@ -1,0 +1,35 @@
+name: VoiceStudio agent gateway
+on:
+  pull_request:
+    paths: ['agent_gateway/**', '.github/workflows/agent-voice.yml']
+  push:
+    branches: [main]
+    paths: ['agent_gateway/**', '.github/workflows/agent-voice.yml']
+permissions:
+  contents: read
+jobs:
+  gateway:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r agent_gateway/requirements.txt
+      - run: python -m unittest -v agent_gateway.test_integration
+        env:
+          HF_HUB_OFFLINE: '1'
+          HF_HUB_CACHE: ${{ runner.temp }}/empty
+  deploy:
+    if: github.event_name == 'push' && vars.VOICE_RELEASE_SHA == github.sha
+    needs: gateway
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Deploy approved revision
+        env:
+          HOOK: ${{ secrets.VOICE_RENDER_HOOK }}
+        run: |
+          test -n "$HOOK"
+          curl --silent --fail --max-time 30 --output /dev/null "${HOOK}&ref=${GITHUB_SHA}"

@@ -1,0 +1,182 @@
+"""Local transport tests. The fixture is deliberately not a GPU quality gate."""
+import asyncio
+import base64
+import json
+import os
+import secrets
+import socket
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+import aiohttp
+from aiohttp import web
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+import httpx
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
+import uvicorn
+
+from . import worker
+from .control import Control, SLUG
+from .server import create_app, NAME, JARVIS, NDJSON
+
+PCM = bytes([1,2])*4800
+
+
+class TestBridge(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.key = Ed25519PrivateKey.generate()
+        self.keys = {name:secrets.token_hex(32) for name in ['agent','operator','other']}
+        self.auth = lambda n: {'Authorization':'Bearer '+self.keys[n]}
+        env = patch.dict(os.environ, {'VOICE_AGENT_KEYS':json.dumps(self.keys),
+                         'VOICE_WORKER_PUBLIC':self.key.public_key().public_bytes_raw().hex(),
+                         'VOICE_HOST':'127.0.0.1:*'})
+        env.start()
+        self.addCleanup(env.stop)
+        sock = socket.socket()
+        sock.bind(('127.0.0.1',0))
+        self.origin = 'http://127.0.0.1:' + str(sock.getsockname()[1])
+        self.server = uvicorn.Server(uvicorn.Config(create_app(), log_level='error',ws='websockets-sansio'))
+        self.server_task = asyncio.create_task(self.server.serve(sockets=[sock]))
+        async with asyncio.timeout(5):
+            while not self.server.started:
+                await asyncio.sleep(.02)
+        self.http = httpx.AsyncClient(base_url=self.origin,headers=self.auth('agent'),trust_env=False)
+        self.tasks = []
+        self.requests = []
+        self.until = asyncio.Event()
+
+    async def asyncTearDown(self):
+        for task in self.tasks:
+            task.cancel()
+        await asyncio.gather(*self.tasks,return_exceptions=True)
+        await self.http.aclose()
+        self.server.should_exit = True
+        await self.server_task
+
+    async def connect(self):
+        connected = asyncio.Event()
+        async def serve():
+            async with aiohttp.ClientSession() as c:
+                async with c.ws_connect(self.origin+'/v1/worker') as ws:
+                    challenge = await ws.receive_str()
+                    await ws.send_str(self.key.sign(challenge.encode()).hex())
+                    await ws.send_json(dict(device='cuda',engine='omnivoice',jarvis=True,stt=True))
+                    self.assertEqual(await ws.receive_str(),'ready')
+                    connected.set()
+                    async for m in ws:
+                        job = json.loads(m.data)
+                        self.requests.append(job['op'])
+                        if job['op']=='shutdown':
+                            return
+                        if job['op']=='stop':
+                            continue
+                        if job['op']=='speak':
+                            if job['text']=='wait':
+                                self.until.set()
+                                continue
+                            await ws.send_json(dict(id=job['id'],pcm=base64.b64encode(PCM).decode()))
+                            result = dict(samples=1 if job['text']=='bad' else len(PCM)//2)
+                        else:
+                            result = [dict(id=JARVIS,name=NAME)]
+                        await ws.send_json(dict(id=job['id'],result=result))
+        self.tasks.append(asyncio.create_task(serve()))
+        await asyncio.wait_for(connected.wait(),3)
+
+    async def test_auth_and_mcp(self):
+        for path in ('/v1/status','/mcp'):
+            r=await self.http.get(path,headers={'Authorization':'Bearer invalid'})
+            self.assertEqual(r.status_code,401)
+        self.assertEqual((await self.http.post('/v1/gpu/start')).status_code,403)
+        self.assertEqual((await self.http.post('/v1/speech',json=dict(text='hi'))).status_code,503)
+        await self.connect()
+        async with streamable_http_client(self.origin+'/mcp',http_client=self.http) as (read,write,_):
+            async with ClientSession(read,write) as session:
+                await session.initialize()
+                names={t.name for t in (await session.list_tools()).tools}
+                self.assertEqual(len(names),10)
+                denied=await session.call_tool('gpu_stop',{})
+                self.assertTrue(denied.isError)
+                result=await session.call_tool('voice_speak',{'text':'teste'})
+                self.assertFalse(result.isError)
+                self.assertEqual(base64.b64decode(result.content[0].data)[44:],PCM)
+
+    async def test_stream_and_reconnect(self):
+        await self.connect()
+        r=await self.http.post('/v1/speech',json=dict(text='teste'),headers={'Accept':NDJSON})
+        frames=list(map(json.loads,r.text.splitlines()))
+        self.assertEqual(base64.b64decode(frames[0]['pcm']),PCM)
+        self.assertEqual(frames[1]['samples'],4800)
+        self.assertEqual((await self.http.post('/v1/speech',json=dict(text='bad'))).status_code,502)
+        await self.http.post('/v1/gpu/stop',headers=self.auth('operator'))
+        await asyncio.wait_for(self.tasks[-1],2)
+        async with asyncio.timeout(2):
+            while (await self.http.get('/v1/status')).json()['connected']:
+                await asyncio.sleep(.01)
+        await self.connect()
+        self.assertTrue((await self.http.get('/v1/status')).json()['jarvis'])
+
+    async def test_cancel_and_isolation(self):
+        await self.connect()
+        pending=asyncio.create_task(self.http.post('/v1/speech',json=dict(text='wait')))
+        await asyncio.wait_for(self.until.wait(),2)
+        self.assertFalse((await self.http.post('/v1/stop',headers=self.auth('other'))).json()['stopped'])
+        self.assertEqual((await self.http.get('/v1/voices')).status_code,409)
+        self.assertTrue((await self.http.post('/v1/stop')).json()['stopped'])
+        self.assertEqual((await pending).status_code,503)
+        self.assertEqual((await self.http.get('/v1/voices')).json()[0]['name'],NAME)
+        self.assertEqual(self.requests,['speak','stop','list'])
+
+    async def test_worker_native_contract(self):
+        app=web.Application()
+        async def profiles(req):
+            return web.json_response([dict(name=NAME,id=JARVIS,kind='clone',audio_url='/audio')])
+        async def speech(req):
+            ws=web.WebSocketResponse()
+            await ws.prepare(req)
+            request=await ws.receive_json()
+            self.assertEqual(request['voice'],JARVIS)
+            await ws.send_json(dict(type='start',format='pcm16',sample_rate=24000,channels=1,engine='omnivoice'))
+            await ws.send_bytes(PCM)
+            await ws.send_json(dict(type='done',samples=4800,sample_rate=24000))
+            return ws
+        async def upload(req):
+            form=await req.post()
+            clone=req.path=='/profiles'
+            self.assertTrue(form['ref_audio' if clone else 'audio'].file.read().startswith(b'RIFF'))
+            return web.json_response(dict(id='new',name='Test') if clone else dict(text='ok'))
+        app.router.add_get('/profiles',profiles)
+        app.router.add_get('/ws/tts',speech)
+        for path in ('/profiles','/transcribe'):
+            app.router.add_post(path,upload)
+        runner=web.AppRunner(app)
+        await runner.setup()
+        await web.TCPSite(runner,'127.0.0.1',0).start()
+        self.addAsyncCleanup(runner.cleanup)
+        with patch.object(worker,'LOCAL','http://127.0.0.1:'+str(runner.addresses[0][1])):
+            async with aiohttp.ClientSession() as c:
+                send=AsyncMock()
+                result=await worker.synth(c,send,dict(profile_id=JARVIS,text='ok',language='pt'))
+                self.assertEqual(result['samples'],4800)
+                self.assertEqual(base64.b64decode(send.call_args.kwargs['pcm']),PCM)
+                for op in ('clone','transcribe'):
+                    job=dict(op=op,consent=True,name='Test',language='pt',ref_text='ok',
+                             audio_base64=base64.b64encode(b'RIFF'+PCM).decode())
+                    self.assertIn('id' if op=='clone' else 'text',await worker.upload(c,job))
+
+
+class TestControl(unittest.IsolatedAsyncioTestCase):
+    async def test_launch_guards(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+                'VOICE_NOTEBOOK_DIR':tmp,'KAGGLE_API_TOKEN':'test'}):
+            path=Path(tmp)
+            (path/'voice.ipynb').touch()
+            (path/'kernel-metadata.json').write_text(json.dumps(dict(
+                id=SLUG,kernel_type='notebook',enable_gpu=True,is_private=True,code_file='voice.ipynb')))
+            control=Control()
+            with patch('agent_gateway.control.cli',AsyncMock(side_effect=['running','unknown','complete','ok'])) as cli:
+                for state in ['active_or_unknown','active_or_unknown','submitted','cooldown']:
+                    self.assertEqual((await control.start(lambda:False))['state'],state)
+                self.assertEqual(cli.await_count,4)
