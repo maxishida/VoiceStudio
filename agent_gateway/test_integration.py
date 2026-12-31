@@ -25,7 +25,7 @@ from .server import create_app, NAME, JARVIS, NDJSON
 PCM = bytes([1,2])*4800
 
 
-class TestBridge(unittest.IsolatedAsyncioTestCase):
+class ServerCase(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.key = Ed25519PrivateKey.generate()
         self.keys = {name:secrets.token_hex(32) for name in ['agent','operator','other']}
@@ -85,6 +85,8 @@ class TestBridge(unittest.IsolatedAsyncioTestCase):
         self.tasks.append(asyncio.create_task(serve()))
         await asyncio.wait_for(connected.wait(),3)
 
+
+class TestBridge(ServerCase):
     async def test_auth_and_mcp(self):
         for path in ('/v1/status','/mcp'):
             r=await self.http.get(path,headers={'Authorization':'Bearer invalid'})
@@ -207,3 +209,38 @@ class NotebookTest(unittest.TestCase):
             self.assertIn('agent_gateway.worker',result[-1]['source'])
             with self.assertRaises(FileExistsError):
                 prepare(folder,folder/'next')
+
+
+class TestDashboard(ServerCase):
+    async def asyncSetUp(self):
+        self.panel_key = secrets.token_urlsafe(36)
+        env = patch.dict(os.environ, {'VOICE_PANEL_KEY':self.panel_key})
+        env.start()
+        self.addCleanup(env.stop)
+        await super().asyncSetUp()
+
+    async def test_panel_limited_to_jarvis(self):
+        auth = {'Authorization':'Bearer '+self.panel_key}
+        state = await self.http.get('/v1/status', headers=auth)
+        self.assertEqual(state.status_code,200)
+        self.assertFalse(state.json()['connected'])
+        for path in ('/mcp','/v1/voices','/v1/gpu/start'):
+            self.assertEqual((await self.http.post(path,headers=auth,json={})).status_code,403)
+        await self.connect()
+        r=await self.http.post('/v1/speech',json=dict(text='oi',profile_id='other'),headers=auth)
+        self.assertEqual(r.status_code,403)
+        r=await self.http.post('/v1/speech',json=dict(text='oi'),headers=auth)
+        self.assertEqual(r.content[44:],PCM)
+
+    async def test_disconnected_listener_releases_job(self):
+        await self.connect()
+        http=httpx.AsyncClient(headers=self.auth('agent'),timeout=4,trust_env=False)
+        async with http:
+            async with http.stream('POST',self.origin+'/v1/speech',headers={'Accept':NDJSON},
+                                   json={'text':'wait'}) as r:
+                self.assertEqual(r.status_code,200)
+                await asyncio.wait_for(self.until.wait(),2)
+        async with asyncio.timeout(2):
+            while (await self.http.get('/v1/status')).json()['busy']:
+                await asyncio.sleep(.05)
+        self.assertIn('stop',self.requests)

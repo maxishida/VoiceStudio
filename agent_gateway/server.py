@@ -85,6 +85,7 @@ class Bridge:
                               stt=ready.get('stt') is True)
             self.socket = ws
             await ws.send_text('ready')
+            log.info(json.dumps(dict(event='worker_connected', **self.ready)))
             while True:
                 message = await ws.receive_json()
                 job = self.job
@@ -140,12 +141,12 @@ class Bridge:
         except TimeoutError:
             raise HTTPException(504, 'GPU timeout') from None
         finally:
+            self.job = None
             if not complete and self.socket is ws:
                 try:
                     await asyncio.wait_for(ws.send_json({'op':'stop','id':job_id}), 2)
                 except Exception:
                     pass
-            self.job = None
             log.info(json.dumps(dict(event='voice_job', op=op, ok=complete,
                                      ms=round((time.monotonic()-started)*1000))))
 
@@ -187,6 +188,10 @@ class Bridge:
 def create_app():
     bridge = Bridge()
     keys = json.loads(os.environ['VOICE_AGENT_KEYS'])
+    if isinstance(keys, dict) and os.getenv('VOICE_PANEL_KEY'):
+        if 'dashboard' in keys:
+            raise ValueError('dashboard is reserved for the panel')
+        keys['dashboard'] = os.environ['VOICE_PANEL_KEY']
     if (not isinstance(keys, dict) or not keys or len(set(keys.values())) != len(keys)
             or any(not name or not isinstance(k, str) or len(k) < 32 or not k.isascii()
                    for name,k in keys.items())):
@@ -217,6 +222,10 @@ def create_app():
             credential, ('Bearer '+k).encode())), None)
         if not name:
             return Response(status_code=401, headers={'WWW-Authenticate':'Bearer'})
+        if name == 'dashboard' and (request.method, request.url.path) not in {
+            ('GET', '/v1/status'), ('POST', '/v1/speech'), ('POST', '/v1/transcriptions'),
+        }:
+            return Response(status_code=403)
         if request.method == 'POST':
             length = request.headers.get('content-length','')
             if not length.isdigit() or len(length) > 8 or int(length) > 3200000:
@@ -254,6 +263,8 @@ def create_app():
 
     @api.post('/v1/transcriptions', dependencies=auth)
     async def voice_transcribe(recording: Recording) -> dict:
+        if not bridge.ready.get('stt'):
+            raise HTTPException(503, 'Transcription offline')
         return await bridge.rpc('transcribe', **recording.model_dump())
 
     @api.post('/v1/stop', dependencies=auth)
@@ -281,6 +292,8 @@ def create_app():
     @api.post('/v1/speech', dependencies=auth, response_class=Response, responses={
         200:{'content':{'audio/wav':{}, NDJSON:{}}}})
     async def speech(data: Speech, request: Request):
+        if user.get() == 'dashboard' and data.profile_id != JARVIS:
+            raise HTTPException(403, 'Unexpected dashboard profile')
         headers = {'X-Voice-Profile': data.profile_id, 'X-Accel-Buffering':'no'}
         if NDJSON not in request.headers.get('accept',''):
             return Response(await bridge.wav(data), media_type='audio/wav', headers=headers)

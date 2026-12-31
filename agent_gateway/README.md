@@ -16,7 +16,7 @@ Exija TLS no proxy. Use apenas uma instância. A sessão WebSocket e o cancelame
 
 - `VOICE_AGENT_KEYS` recebe no cofre um objeto JSON com nomes de agente e tokens distintos, gerados com pelo menos 32 bytes aleatórios cada. Reserve `operator` para clonar e controlar a GPU. As demais chaves podem usar todos os perfis deste estúdio privado, transcrever, consultar estado e cancelar a própria fala. Para revogar, remova a entrada e reinicie. Não habilite clientes de terceiros sem isolamento adicional.
 - `VOICE_WORKER_PUBLIC` recebe somente a chave pública Ed25519 em hexadecimal. A chave privada permanece nos Secrets do notebook. O worker assina um desafio de uso único. O host do MCP vem de `RENDER_EXTERNAL_HOSTNAME` ou de `VOICE_HOST` sem esquema.
-- No servidor da PWA, defina `VOICE_STUDIO_URL` com a origem HTTPS sem barra final e `VOICE_STUDIO_KEY` com o token exclusivo do Jarvis. Nunca use variáveis VITE para segredos. O adaptador direto antigo tem prioridade enquanto conectado. Encerre a sessão antiga antes do teste integrado do gateway.
+- No servidor da PWA, defina `VOICE_STUDIO_URL` com a origem HTTPS sem barra final e `VOICE_STUDIO_KEY` com a chave dedicada que o gateway recebe em VOICE_PANEL_KEY. Essa chave permite somente status, síntese com o perfil Jarvis e transcrição habilitada. Os clientes MCP usam chaves separadas. Nunca use variáveis VITE para segredos. O adaptador direto antigo tem prioridade enquanto conectado. Encerre a sessão antiga antes do teste integrado do gateway.
 - O Render verifica `/healthz` independentemente da GPU. Para confirmar a GPU use `GET /v1/status` autenticado e exija conexão, CUDA e o perfil exato. A conexão pode estar ociosa ou ter sido interrompida entre o status e o pedido.
 
 ## Caju e outros clientes
