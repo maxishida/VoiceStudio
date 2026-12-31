@@ -51,3 +51,7 @@ Execute `python -m agent_gateway.probe` com VOICE_STUDIO_URL e VOICE_STUDIO_KEY 
 As Actions validam o serviço e só enviam o hook com o SHA aprovado em VOICE_RELEASE_SHA e o segredo VOICE_RENDER_HOOK. Reexecute o workflow do push após liberar a revisão. Para reverter, remova o SHA, restaure o deploy anterior, retire a configuração opcional do gateway da PWA e restaure o notebook privado anterior. Não substitua a chave do Caju nem altere o LTX.
 
 Uso privado e não comercial para o modelo [OmniVoice](https://huggingface.co/k2-fsa/OmniVoice). Confira as condições do [tokenizador](https://huggingface.co/eustlb/higgs-audio-v2-tokenizer) e das demais dependências antes de qualquer outro uso. Preserve a licença AGPL do fork e o processamento de marcação sintética do backend.
+
+### Conferência dos serviços na Render
+
+Ative VOICE_CHECK_MCP=1 para executar uma única verificação por inicialização com o cliente MCP oficial na porta do processo. Use a entrada jarvis de VOICE_AGENT_KEYS, separada da chave do painel. O evento mcp_startup mede autenticação, descoberta das dez ferramentas e leitura de estado, sem iniciar GPU. Na PWA, VOICE_CHECK_ON_START=1 consulta a API uma vez via HTTPS e registra studio_connect. O campo ms desses eventos mede a consulta, sem incluir síntese. O token do painel não concede acesso ao MCP.

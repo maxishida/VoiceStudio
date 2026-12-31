@@ -32,12 +32,13 @@ class ServerCase(unittest.IsolatedAsyncioTestCase):
         self.auth = lambda n: {'Authorization':'Bearer '+self.keys[n]}
         env = patch.dict(os.environ, {'VOICE_AGENT_KEYS':json.dumps(self.keys),
                          'VOICE_WORKER_PUBLIC':self.key.public_key().public_bytes_raw().hex(),
-                         'VOICE_HOST':'127.0.0.1:*'})
+                         'VOICE_HOST':'127.0.0.1:*', 'VOICE_CHECK_MCP':'0', 'VOICE_PANEL_KEY':getattr(self,'panel_key','')})
         env.start()
         self.addCleanup(env.stop)
         sock = socket.socket()
         sock.bind(('127.0.0.1',0))
-        self.origin = 'http://127.0.0.1:' + str(sock.getsockname()[1])
+        self.port = sock.getsockname()[1]
+        self.origin = 'http://127.0.0.1:' + str(self.port)
         self.server = uvicorn.Server(uvicorn.Config(create_app(), log_level='error',ws='websockets-sansio'))
         self.server_task = asyncio.create_task(self.server.serve(sockets=[sock]))
         async with asyncio.timeout(5):
@@ -87,6 +88,18 @@ class ServerCase(unittest.IsolatedAsyncioTestCase):
 
 
 class TestBridge(ServerCase):
+    async def test_mcp_diagnostic_before_and_after_connection(self):
+        from .diagnostics import check_mcp
+        host='127.0.0.1:'+str(self.port)
+        cold=await check_mcp(self.port,host,self.keys['agent'])
+        self.assertTrue(cold['authenticated'])
+        self.assertFalse(cold['connected'])
+        await self.connect()
+        warm=await check_mcp(self.port,host,self.keys['agent'])
+        self.assertTrue(warm['connected'])
+        self.assertTrue(warm['jarvis'])
+        self.assertEqual(self.requests,[])
+
     async def test_auth_and_mcp(self):
         for path in ('/v1/status','/mcp'):
             r=await self.http.get(path,headers={'Authorization':'Bearer invalid'})
