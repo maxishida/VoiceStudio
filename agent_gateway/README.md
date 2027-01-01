@@ -57,3 +57,15 @@ Uso privado e não comercial para o modelo [OmniVoice](https://huggingface.co/k2
 Ative VOICE_CHECK_MCP=1 para executar uma única verificação por inicialização com o cliente MCP oficial na porta do processo. Use a entrada jarvis de VOICE_AGENT_KEYS, separada da chave do painel. O evento mcp_startup mede autenticação, descoberta das dez ferramentas e leitura de estado, sem iniciar GPU. Na PWA, VOICE_CHECK_ON_START=1 consulta a API uma vez via HTTPS e registra studio_connect. O campo ms desses eventos mede a consulta, sem incluir síntese. O token do painel não concede acesso ao MCP.
 
 Para o teste privado de voz, habilite VOICE_TEST_WAV=1 junto com VOICE_CHECK_MCP=1 em homologação. Na primeira conexão ociosa do perfil Jarvis por processo, o cliente MCP gera uma frase curta e verifica o WAV em memória. O evento mcp_wav registra amostras, bytes e duração da chamada. Desative após o teste. Não inicia GPU, não mede o alto-falante e não confirma timbre.
+
+### Janela avulsa no Japão
+
+No controlador privado do Caju, use a CLI autenticada pelo cofre, VOICE_NOTEBOOK_DIR com a cópia preparada e VOICE_WINDOW_STATE com uma pasta privada persistente fora do Git. Agende uma chamada no horário de início, no fuso Asia/Tokyo. Os dois argumentos são datas e horas locais com ano, mês e dia explícitos. Para uma janela que cruza a meia-noite, use o dia seguinte no segundo argumento.
+
+```sh
+python -m agent_gateway.window "$INICIO_JST" "$FIM_JST"
+```
+
+Formato de ambos os argumentos YYYY-MM-DDTHH:MM. Uma janela aceita entre 6 e 60 minutos. A chamada não aguarda o início e não cria recorrência. O controlador rejeita estado desconhecido, fila e execução ativa. Ele registra a tentativa antes do push. Se o envio falhar ou perder a resposta, verifique o estado e a versão no Kaggle antes de qualquer ação. Se houver trava abandonada por falha do processo, confirme que não existe outro controlador ativo antes de removê-la.
+
+A CLI limita o tempo solicitado. O notebook também recusa aquecimento quando sobram cinco minutos ou menos e encurta o tempo do worker se a fila atrasar. O limite de inatividade de dez minutos permanece em vigor. A sessão pode acabar antes da hora final. O tempo de alocação, instalação e liberação pelo Kaggle pode ultrapassar a janela. Isso não reserva GPU nem garante um horário exato. Não execute em paralelo com o agendador nativo ou o controle manual. Verifique a associação ao Secret após cada troca de versão.

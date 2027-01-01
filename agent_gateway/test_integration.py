@@ -273,3 +273,41 @@ class TestDashboard(ServerCase):
             while (await self.http.get('/v1/status')).json()['busy']:
                 await asyncio.sleep(.05)
         self.assertIn('stop',self.requests)
+
+
+class TestWindow(unittest.IsolatedAsyncioTestCase):
+    async def test_jst_window(self):
+        from .window import launch, parse
+        from .prepare_notebook import REVISION, GATEWAY
+        from .control import terminal
+        self.assertFalse(terminal('network error'))
+        self.assertTrue(terminal('owner/slug has status "KernelWorkerStatus.COMPLETE"'))
+        start=parse('2027-01-02T23:45')
+        end=parse('2027-01-03T00:15')
+        self.assertEqual(start.utcoffset().total_seconds(),32400)
+        self.assertEqual(await launch(start,end,lambda:end),'outside_window')
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+                'VOICE_NOTEBOOK_DIR':tmp,'VOICE_WINDOW_STATE':tmp,'KAGGLE_API_TOKEN':'test'}):
+            folder=Path(tmp)
+            (folder/'kernel-metadata.json').write_text(json.dumps(dict(id=SLUG,enable_gpu=True,
+                kernel_type='notebook',is_private=True,enable_internet=True,code_file='v.ipynb')))
+            cells=[dict(cell_type='code',source=x) for x in ['intro',REVISION+' da278cfe',
+                'github.com/maxishida/VoiceStudio.git','restore','OUTPUT_WAV_OK',
+                GATEWAY+' agent_gateway.worker get_secret() limit=3300']]
+            (folder/'v.ipynb').write_text(json.dumps(dict(cells=cells)))
+            async def command(*args):
+                if args[0]=='status':
+                    return 'complete'
+                self.assertEqual(args[-1],'1800')
+                copy=json.loads((Path(args[2])/'v.ipynb').read_text())['cells']
+                self.assertIn(str(int(end.timestamp())),copy[1]['source'])
+                self.assertIn('_voice_end - time.time()',copy[5]['source'])
+                raise TimeoutError()
+            with patch('agent_gateway.window.cli',AsyncMock(return_value='queued')) as waiting:
+                self.assertEqual(await launch(start,end,lambda:start),'active_or_unknown')
+                self.assertEqual(waiting.await_count,1)
+            with patch('agent_gateway.window.cli',AsyncMock(side_effect=command)):
+                with self.assertRaises(TimeoutError):
+                    await launch(start,end,lambda:start)
+                self.assertEqual(await launch(start,end,lambda:start),'already_attempted')
+            self.assertNotIn('_voice_end',(folder/'v.ipynb').read_text())

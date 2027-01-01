@@ -26,6 +26,13 @@ async def cli(*args):
     return output.decode(errors='replace')
 
 
+def terminal(status):
+    # Accept only a terminal status, never a CLI warning ending in "error".
+    return bool(re.fullmatch(
+        r'''(?i)(?:(?:[.\w/-]+ has status |status:\s*)['"]?)?(?:kernelworkerstatus\.)?(?:complete|error|cancelled|canceled)['".\s]*''',
+        status.strip()))
+
+
 class Control:
     def __init__(self):
         self.lock = asyncio.Lock()
@@ -49,7 +56,7 @@ class Control:
                 raise ValueError('Unexpected notebook metadata')
             status = await cli('status', SLUG)
             # Unknown, queued, rate limited and active states fail closed.
-            if not re.search(r"(?i)\b(?:complete|error|cancelled|canceled)\b['\".\s]*$", status.strip()):
+            if not terminal(status):
                 return {'state': 'active_or_unknown'}
             if connected():
                 return {'state': 'connected'}
