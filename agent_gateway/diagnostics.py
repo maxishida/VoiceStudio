@@ -82,11 +82,55 @@ async def speech_check(port, host, key):
                 return dict(event='mcp_wav', samples=frames, bytes=len(raw), total_ms=elapsed)
 
 
-async def check_on_connection(bridge, port, host, key):
+async def check_on_connection(bridge, port, host, key, panel_key, until):
     logger = logging.getLogger('uvicorn.error')
     while not bridge.status()['jarvis'] or bridge.status()['busy']:
+        if time.time() >= until:
+            return
         await asyncio.sleep(1)
-    try:
-        logger.info(json.dumps(await speech_check(port,host,key)))
-    except Exception:
-        logger.error('{"event":"mcp_wav","verified":false}')
+    checks=[('mcp_wav',speech_check,key),('panel_pcm',stream_check,panel_key)]
+    for event, check, credential in checks:
+        if time.time()>=until or not credential or bridge.status()['busy']:
+            return
+        try:
+            logger.info(json.dumps(await check(port,host,credential)))
+        except Exception:
+            logger.error(json.dumps(dict(event=event,verified=False)))
+
+
+async def stream_check(port, host, key):
+    """Validate the panel's HTTP contract over the bound server, without persisting PCM."""
+    import base64
+    headers={'Host':host,'Authorization':'Bearer '+key,'Accept':'application/x-ndjson'}
+    async with asyncio.timeout(95), httpx.AsyncClient(
+            headers=headers,trust_env=False,follow_redirects=False,timeout=90) as client:
+        start=time.monotonic()
+        first=None
+        samples=blocks=0
+        done=audible=False
+        async with client.stream('POST',f'http://127.0.0.1:{port}/v1/speech',
+                                 json={'text':'Olá, Max. A voz chega em partes.','language':'pt'}) as res:
+            res.raise_for_status()
+            if (res.headers.get('x-voice-profile')!='da278cfe' or
+                    not res.headers.get('content-type','').startswith('application/x-ndjson')):
+                raise ValueError('Unexpected speech response')
+            async for line in res.aiter_lines():
+                event=json.loads(line)
+                if done:
+                    raise ValueError('Frame after completion')
+                if event.get('type')=='audio':
+                    data=base64.b64decode(event['pcm'],validate=True)
+                    if not data or len(data)%2:
+                        raise ValueError('Invalid PCM')
+                    first=first or time.monotonic()
+                    samples+=len(data)//2
+                    audible=audible or any(data)
+                    blocks+=1
+                elif event.get('type')=='done' and event['samples']==samples:
+                    done=True
+                else:
+                    raise ValueError('Invalid stream')
+        if not (done and audible and first and samples>=2400 and blocks>=2):
+            raise ValueError('Missing or incomplete audio stream')
+        return dict(event='panel_pcm',samples=samples,blocks=blocks,first_ms=round((first-start)*1000),
+                    total_ms=round((time.monotonic()-start)*1000))

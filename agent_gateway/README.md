@@ -56,7 +56,7 @@ Uso privado e não comercial para o modelo [OmniVoice](https://huggingface.co/k2
 
 Ative VOICE_CHECK_MCP=1 para executar uma única verificação por inicialização com o cliente MCP oficial na porta do processo. Use a entrada jarvis de VOICE_AGENT_KEYS, separada da chave do painel. O evento mcp_startup mede autenticação, descoberta das dez ferramentas e leitura de estado, sem iniciar GPU. Na PWA, VOICE_CHECK_ON_START=1 consulta a API uma vez via HTTPS e registra studio_connect. O campo ms desses eventos mede a consulta, sem incluir síntese. O token do painel não concede acesso ao MCP.
 
-Para o teste privado de voz, habilite VOICE_TEST_WAV=1 junto com VOICE_CHECK_MCP=1 em homologação. Na primeira conexão ociosa do perfil Jarvis por processo, o cliente MCP gera uma frase curta e verifica o WAV em memória. O evento mcp_wav registra amostras, bytes e duração da chamada. Desative após o teste. Não inicia GPU, não mede o alto-falante e não confirma timbre.
+Para o teste privado de voz, habilite VOICE_TEST_WAV=1 junto com VOICE_CHECK_MCP=1 e VOICE_TEST_UNTIL em homologação. Informe o horário de expiração em segundos Unix. Sem prazo, o teste fica desligado. Na primeira conexão ociosa do perfil Jarvis por processo, o cliente MCP gera uma frase curta e verifica o WAV em memória. O evento mcp_wav registra amostras, bytes e duração da chamada. Em seguida, a chave restrita do painel testa o streaming da API via loopback. O evento panel_pcm exige múltiplos blocos, áudio não nulo e contagem final correta. Registra o tempo até o primeiro bloco e até o fim. O teste pode ocorrer novamente se o serviço reiniciar antes do prazo. Não inicia GPU, não mede o alto-falante e não confirma timbre.
 
 ### Janela avulsa no Japão
 

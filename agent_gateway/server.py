@@ -212,7 +212,9 @@ def create_app():
                 tasks.append(asyncio.create_task(after_start(*args)))
                 if os.getenv('VOICE_TEST_WAV') == '1':
                     from .diagnostics import check_on_connection
-                    tasks.append(asyncio.create_task(check_on_connection(bridge,*args)))
+                    until = int(os.getenv('VOICE_TEST_UNTIL','0'))
+                    tasks.append(asyncio.create_task(check_on_connection(
+                        bridge,*args,keys.get('dashboard'),until)))
             try:
                 yield
             finally:

@@ -78,7 +78,8 @@ class ServerCase(unittest.IsolatedAsyncioTestCase):
                             if job['text']=='wait':
                                 self.until.set()
                                 continue
-                            await ws.send_json(dict(id=job['id'],pcm=base64.b64encode(PCM).decode()))
+                            for block in (PCM[:4800],PCM[4800:]):
+                                await ws.send_json(dict(id=job['id'],pcm=base64.b64encode(block).decode()))
                             result = dict(samples=1 if job['text']=='bad' else len(PCM)//2)
                         else:
                             result = [dict(id=JARVIS,name=NAME)]
@@ -99,6 +100,20 @@ class TestBridge(ServerCase):
         self.assertTrue(warm['connected'])
         self.assertTrue(warm['jarvis'])
         self.assertEqual(self.requests,[])
+
+    async def test_timed_stream_diagnostic(self):
+        from .diagnostics import check_on_connection, stream_check
+        await self.connect()
+        args=(self.port,'127.0.0.1:'+str(self.port),self.keys['agent'])
+        data=await stream_check(*args)
+        self.assertEqual(data['blocks'],2)
+        self.assertEqual(data['samples'],4800)
+        self.assertLessEqual(data['first_ms'],data['total_ms'])
+        class Connected:
+            def status(self):
+                return {'busy':False,'jarvis':True}
+        await check_on_connection(Connected(),*args,self.keys['other'],0)
+        self.assertEqual(self.requests,['speak'])
 
     async def test_opt_in_mcp_audio(self):
         from .diagnostics import speech_check
@@ -134,8 +149,9 @@ class TestBridge(ServerCase):
         await self.connect()
         r=await self.http.post('/v1/speech',json=dict(text='teste'),headers={'Accept':NDJSON})
         frames=list(map(json.loads,r.text.splitlines()))
-        self.assertEqual(base64.b64decode(frames[0]['pcm']),PCM)
-        self.assertEqual(frames[1]['samples'],4800)
+        self.assertEqual([f['type'] for f in frames],['audio','audio','done'])
+        self.assertEqual(b''.join(base64.b64decode(f['pcm']) for f in frames[:-1]),PCM)
+        self.assertEqual(frames[-1]['samples'],4800)
         self.assertEqual((await self.http.post('/v1/speech',json=dict(text='bad'))).status_code,502)
         await self.http.post('/v1/gpu/stop',headers=self.auth('operator'))
         await asyncio.wait_for(self.tasks[-1],2)
