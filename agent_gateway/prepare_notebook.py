@@ -8,7 +8,7 @@ from pathlib import Path
 from .control import SLUG
 
 # Reviewed worker and unchanged native backend in this fork.
-REVISION = '088eb2afb942601468fc3604e22af369f470b04e'
+REVISION = 'da98077cddf47494d0117ef743ef3a3b2f114fd0'
 GATEWAY = 'wss://voicestudio-agents-max-staging.onrender.com/v1/worker'
 
 
@@ -42,10 +42,10 @@ def prepare(source, destination):
     cells[2]['source']=cells[2]['source'].replace(original,'https://github.com/maxishida/VoiceStudio.git')
     last=cells[5]['source']
     # Retain only the existing secret reader and key decoder, never inline key material.
-    a=last.index('        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey')
+    a=last.index('        from kaggle_secrets import UserSecretsClient')
     b=last.index("        Path('/tmp/voice_panel.py')",a)
     read_key=last[a:b]
-    if 'get_secret(' not in read_key or re.search(r'[A-Fa-f0-9]{64}',read_key):
+    if 'UserSecretsClient().get_secret(' not in read_key or 'studio_key =' not in read_key or re.search(r'[A-Fa-f0-9]{64}',read_key):
         raise ValueError('Unexpected key source')
     cells[5]['source']=f'''import sys
 try:

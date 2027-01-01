@@ -55,3 +55,5 @@ Uso privado e não comercial para o modelo [OmniVoice](https://huggingface.co/k2
 ### Conferência dos serviços na Render
 
 Ative VOICE_CHECK_MCP=1 para executar uma única verificação por inicialização com o cliente MCP oficial na porta do processo. Use a entrada jarvis de VOICE_AGENT_KEYS, separada da chave do painel. O evento mcp_startup mede autenticação, descoberta das dez ferramentas e leitura de estado, sem iniciar GPU. Na PWA, VOICE_CHECK_ON_START=1 consulta a API uma vez via HTTPS e registra studio_connect. O campo ms desses eventos mede a consulta, sem incluir síntese. O token do painel não concede acesso ao MCP.
+
+Para o teste privado de voz, habilite VOICE_TEST_WAV=1 junto com VOICE_CHECK_MCP=1 em homologação. Na primeira conexão ociosa do perfil Jarvis por processo, o cliente MCP gera uma frase curta e verifica o WAV em memória. O evento mcp_wav registra amostras, bytes e duração da chamada. Desative após o teste. Não inicia GPU, não mede o alto-falante e não confirma timbre.

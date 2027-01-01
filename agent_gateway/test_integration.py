@@ -100,6 +100,18 @@ class TestBridge(ServerCase):
         self.assertTrue(warm['jarvis'])
         self.assertEqual(self.requests,[])
 
+    async def test_opt_in_mcp_audio(self):
+        from .diagnostics import speech_check
+        args=(self.port,'127.0.0.1:'+str(self.port),self.keys['agent'])
+        with self.assertRaises(ExceptionGroup) as denied:
+            await speech_check(*args)
+        self.assertIsNotNone(denied.exception.subgroup(RuntimeError))
+        await self.connect()
+        sample=await speech_check(*args)
+        self.assertEqual(sample['samples'],4800)
+        self.assertEqual(sample['bytes'],len(PCM)+44)
+        self.assertEqual(self.requests,['speak'])
+
     async def test_auth_and_mcp(self):
         for path in ('/v1/status','/mcp'):
             r=await self.http.get(path,headers={'Authorization':'Bearer invalid'})
@@ -208,8 +220,11 @@ class NotebookTest(unittest.TestCase):
                 'private', "VOICESTUDIO_COMMIT = '" + '1'*40 + "'\nPROFILE_ID='da278cfe'",
                 'https://github.com/debpalash/VoiceStudio.git','restore','OUTPUT_WAV_OK',
                 """VOICE_PANEL_SOURCE=''
+        from kaggle_secrets import UserSecretsClient
+        raw_secret = UserSecretsClient().get_secret('test')
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-        value = reader.get_secret('test')
+        studio_key = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(raw_secret))
+        del raw_secret
         Path('/tmp/voice_panel.py')
 """]]
             file=folder/'voice.ipynb'
@@ -220,6 +235,7 @@ class NotebookTest(unittest.TestCase):
             self.assertNotIn(REVISION,file.read_text())
             self.assertTrue(all(not c['outputs'] for c in result))
             self.assertIn('agent_gateway.worker',result[-1]['source'])
+            self.assertIn("UserSecretsClient().get_secret('test')",result[-1]['source'])
             with self.assertRaises(FileExistsError):
                 prepare(folder,folder/'next')
 

@@ -205,16 +205,20 @@ def create_app():
     @asynccontextmanager
     async def lifespan(app):
         async with mcp.session_manager.run():
-            task = None
+            tasks = []
             if os.getenv('VOICE_CHECK_MCP') == '1' and keys.get('jarvis'):
                 from .diagnostics import after_start
-                task = asyncio.create_task(after_start(int(os.environ['PORT']),host,keys['jarvis']))
+                args = (int(os.environ['PORT']),host,keys['jarvis'])
+                tasks.append(asyncio.create_task(after_start(*args)))
+                if os.getenv('VOICE_TEST_WAV') == '1':
+                    from .diagnostics import check_on_connection
+                    tasks.append(asyncio.create_task(check_on_connection(bridge,*args)))
             try:
                 yield
             finally:
-                if task is not None:
+                for task in tasks:
                     task.cancel()
-                    await asyncio.gather(task, return_exceptions=True)
+                await asyncio.gather(*tasks, return_exceptions=True)
 
     api = FastAPI(title='VoiceStudio GPU', lifespan=lifespan)
     api.websocket('/v1/worker')(bridge.worker)
